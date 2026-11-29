@@ -113,7 +113,7 @@ export default function RootLayout({
                     </button>
                   ) : (
                     <Link
-                      href="/auth"
+                      href="/auth?mode=signin"
                       className="ml-2 px-3.5 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-semibold transition flex items-center gap-1.5 shadow-sm"
                     >
                       <LogIn className="w-3.5 h-3.5" />
@@ -176,7 +176,7 @@ export default function RootLayout({
                       </button>
                     ) : (
                       <Link
-                        href="/auth"
+                        href="/auth?mode=signin"
                         onClick={() => setMobileMenuOpen(false)}
                         className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold bg-orange-600 hover:bg-orange-500 text-white transition shadow-lg shadow-orange-600/20"
                       >
