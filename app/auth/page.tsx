@@ -39,6 +39,7 @@ export default function AuthPage() {
       if (user) {
         router.replace("/auditor");
       } else {
+        setIsLogin(new URLSearchParams(window.location.search).get("mode") === "signin");
         setCheckingInitialAuth(false);
       }
     });
