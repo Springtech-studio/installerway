@@ -15,7 +15,8 @@ import {
   Network,
   RotateCcw,
   Sparkles,
-  Info
+  Info,
+  CloudUpload
 } from "lucide-react";
 
 export default function LoadAuditorPage() {
@@ -33,7 +34,11 @@ export default function LoadAuditorPage() {
     loadPresetForScale,
     totals,
     batteryResults,
-    targetKwp
+    targetKwp,
+    currentUser,
+    projectLoadStatus,
+    isSyncing,
+    saveActiveProjectToCloud,
   } = useSolarDesign();
 
   const [newAppliance, setNewAppliance] = useState({
@@ -44,6 +49,22 @@ export default function LoadAuditorPage() {
     hoursNight: 4,
     surgeMultiplier: 1.0
   });
+
+  const [saveResult, setSaveResult] = useState<{ uid: string; saved: boolean } | null>(null);
+  const currentSaveResult = saveResult?.uid === currentUser?.uid ? saveResult : null;
+
+  const handleSaveProject = async () => {
+    if (!currentUser) return;
+    const uid = currentUser.uid;
+    setSaveResult(null);
+    try {
+      await saveActiveProjectToCloud();
+      setSaveResult({ uid, saved: true });
+    } catch (err) {
+      console.warn("Could not save the design:", err);
+      setSaveResult({ uid, saved: false });
+    }
+  };
 
   const handleAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +104,10 @@ export default function LoadAuditorPage() {
       color: "border-purple-500/30 bg-purple-950/20 text-purple-300"
     }
   }[scale];
+
+  if (projectLoadStatus === "loading") {
+    return <p className="text-sm text-slate-300" role="status">Checking for a saved design…</p>;
+  }
 
   return (
     <div className="space-y-8">
@@ -136,6 +161,36 @@ export default function LoadAuditorPage() {
             <Network className="w-3.5 h-3.5" /> Mini-Grid
           </button>
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        {currentUser ? (
+          <button
+            type="button"
+            onClick={handleSaveProject}
+            disabled={isSyncing || projectLoadStatus === "error"}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-600 disabled:opacity-50"
+          >
+            <CloudUpload className="h-4 w-4" aria-hidden="true" />
+            {isSyncing ? "Waiting for Firebase…" : "Save design to cloud"}
+          </button>
+        ) : (
+          <Link href="/auth?mode=signin" className="text-sm font-semibold text-emerald-300 underline">
+            Sign in to save designs across devices
+          </Link>
+        )}
+        {projectLoadStatus === "error" && (
+          <p role="alert" className="text-sm text-amber-300">
+            Your saved design could not be loaded. Refresh the page to retry.
+          </p>
+        )}
+        {currentSaveResult && (
+          <p role="status" className={currentSaveResult.saved ? "text-sm text-emerald-300" : "text-sm text-amber-300"}>
+            {currentSaveResult.saved
+              ? "Last save confirmed. Open the auditor on another device with the same account."
+              : "Cloud save failed. Your edits are still open here. Try saving again."}
+          </p>
+        )}
       </div>
 
       {/* Dynamic Scale Context Banner */}
