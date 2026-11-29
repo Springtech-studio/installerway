@@ -5,10 +5,11 @@ import React, {
   useContext,
   useState,
   useEffect,
+  useRef,
   ReactNode,
 } from "react";
 import { onAuthStateChanged, User } from "firebase/auth";
-import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
+import { doc, getDoc, getDocFromServer, setDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 
 // --- Domain Models & Interfaces ---
@@ -188,6 +189,7 @@ interface SolarDesignContextType {
   setBomItems: React.Dispatch<React.SetStateAction<BOMItem[]>>;
   currency: string;
   setCurrency: (curr: string) => void;
+  projectLoadStatus: "loading" | "ready" | "error";
   isSyncing: boolean;
   saveActiveProjectToCloud: () => Promise<void>;
 }
@@ -297,48 +299,90 @@ export function SolarDesignProvider({ children }: { children: ReactNode }) {
   const [selectedPanel, setSelectedPanel] = useState<PanelProduct>(DEFAULT_PANEL);
 
   const [bomItems, setBomItems] = useState<BOMItem[]>([]);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [projectLoadStatus, setProjectLoadStatus] =
+    useState<SolarDesignContextType["projectLoadStatus"]>("loading");
+  const [isSyncing, setIsSyncing] = useState(false);
+  const projectSaveRequest = useRef<symbol | null>(null);
 
-  // Firestore Cross-Device Hydration
   useEffect(() => {
-    const cachedProfile = localStorage.getItem("installerway_profile");
-    if (cachedProfile) {
-      try {
-        setEngineerProfile(JSON.parse(cachedProfile));
-      } catch (e) {
-        console.warn("Local profile parse error:", e);
-      }
-    }
+    let active = true;
+    let generation = 0;
+    let previousUid: string | undefined;
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      const request = ++generation;
+      const uid = user?.uid;
+      const isCurrent = () => active && generation === request && auth.currentUser?.uid === uid;
 
-    const unsubscribe = onAuthStateChanged(auth, async (user: User | null) => {
+      if (request === 1) {
+        try {
+          const cachedProfile = localStorage.getItem("installerway_profile");
+          if (cachedProfile) setEngineerProfile(JSON.parse(cachedProfile));
+        } catch (err) {
+          console.warn("Could not load cached profile:", err);
+        }
+      }
+
+      if (previousUid && previousUid !== uid) {
+        setScale("residential");
+        setLoads(PRESETS.residential);
+        setSystemVoltage(48);
+        setAutonomyDays(1);
+        setPsh(5.2);
+        setSelectedInverter(DEFAULT_INVERTER);
+        setSelectedBattery(DEFAULT_BATTERY);
+        setSelectedPanel(DEFAULT_PANEL);
+      }
+
+      previousUid = uid;
       setCurrentUser(user);
-      if (!user) return;
+      projectSaveRequest.current = null;
+      setIsSyncing(false);
 
-      try {
-        const profRef = doc(db, "engineers", user.uid);
-        const profSnap = await getDoc(profRef);
-        if (profSnap.exists()) {
-          const cloudData = profSnap.data() as EngineerProfile;
-          setEngineerProfile(cloudData);
-          localStorage.setItem("installerway_profile", JSON.stringify(cloudData));
-        }
-
-        const projRef = doc(db, "projects", user.uid);
-        const projSnap = await getDoc(projRef);
-        if (projSnap.exists()) {
-          const pData = projSnap.data();
-          if (pData.scale) setScale(pData.scale);
-          if (pData.loads && Array.isArray(pData.loads)) setLoads(pData.loads);
-          if (pData.systemVoltage) setSystemVoltage(pData.systemVoltage);
-          if (pData.autonomyDays) setAutonomyDays(pData.autonomyDays);
-          if (pData.psh) setPsh(pData.psh);
-        }
-      } catch (err) {
-        console.warn("Hydration error:", err);
+      if (!user) {
+        setProjectLoadStatus("ready");
+        return;
       }
+
+      setProjectLoadStatus("loading");
+      void getDoc(doc(db, "engineers", user.uid))
+        .then((snapshot) => {
+          if (!isCurrent() || !snapshot.exists()) return;
+          const profile = snapshot.data() as EngineerProfile;
+          setEngineerProfile(profile);
+          localStorage.setItem("installerway_profile", JSON.stringify(profile));
+        })
+        .catch((err) => console.warn("Could not load engineer profile:", err));
+
+      void getDocFromServer(doc(db, "projects", user.uid))
+        .then((snapshot) => {
+          if (!isCurrent()) return;
+          const project = snapshot.data();
+          if (project) {
+            if (project.scale === "residential" || project.scale === "commercial" || project.scale === "minigrid") {
+              setScale(project.scale);
+            }
+            if (Array.isArray(project.loads)) setLoads(project.loads);
+            if (typeof project.systemVoltage === "number") setSystemVoltage(project.systemVoltage);
+            if (typeof project.autonomyDays === "number") setAutonomyDays(project.autonomyDays);
+            if (typeof project.psh === "number") setPsh(project.psh);
+            if (project.selectedInverter) setSelectedInverter({ ...DEFAULT_INVERTER, ...project.selectedInverter });
+            if (project.selectedBattery) setSelectedBattery({ ...DEFAULT_BATTERY, ...project.selectedBattery });
+            if (project.selectedPanel) setSelectedPanel({ ...DEFAULT_PANEL, ...project.selectedPanel });
+          }
+          setProjectLoadStatus("ready");
+        })
+        .catch((err) => {
+          if (!isCurrent()) return;
+          console.warn("Could not load cloud project:", err);
+          setProjectLoadStatus("error");
+        });
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      projectSaveRequest.current = null;
+      unsubscribe();
+    };
   }, []);
 
   const loadPresetForScale = (selectedScale: DesignScale) => {
@@ -508,7 +552,14 @@ export function SolarDesignProvider({ children }: { children: ReactNode }) {
   };
 
   const saveActiveProjectToCloud = async () => {
-    if (!currentUser) return;
+    if (!currentUser || auth.currentUser?.uid !== currentUser.uid || projectLoadStatus !== "ready") {
+      throw new Error("The cloud project is unavailable.");
+    }
+    if (projectSaveRequest.current) {
+      throw new Error("A cloud save is already in progress.");
+    }
+    const request = Symbol();
+    projectSaveRequest.current = request;
     setIsSyncing(true);
     try {
       await setDoc(
@@ -529,10 +580,11 @@ export function SolarDesignProvider({ children }: { children: ReactNode }) {
         },
         { merge: true }
       );
-    } catch (err) {
-      console.error("Project sync error:", err);
     } finally {
-      setIsSyncing(false);
+      if (projectSaveRequest.current === request) {
+        projectSaveRequest.current = null;
+        setIsSyncing(false);
+      }
     }
   };
 
@@ -594,6 +646,7 @@ export function SolarDesignProvider({ children }: { children: ReactNode }) {
         setBomItems,
         currency,
         setCurrency,
+        projectLoadStatus,
         isSyncing,
         saveActiveProjectToCloud,
       }}
